@@ -388,6 +388,7 @@ fn nightly_control_refused(nightly: bool, args: &[String]) -> bool {
     nightly && args[..options_end].iter().any(|a| a == "--control" || a == "--control-token")
 }
 
+/// Launch the native workbook UI and initialize its regional display locale before painting.
 fn main() -> eframe::Result<()> {
     // A confined launcher run (`gridcraft_sandbox::launch_command`, which a Python cell starts from
     // this same executable) comes before everything else: it opens no window, writes no log, and
@@ -481,6 +482,8 @@ fn main() -> eframe::Result<()> {
         log::warn!("sample {s}: {e}");
     }
     let mut app = SheetApp::new(session, services());
+    // Cells show numbers and dates in the system's region (separators, short date).
+    app.session.display_locale = gridcraft_ui_egui::grid::system_number_locale();
     app.watch_desktop_theme();
     // The updater is a stable-only service: a nightly is installed, replaced and updated by the
     // Launcher, so it never checks for one, never prompts and never writes craft-update's state.

@@ -9,6 +9,19 @@ use super::{
 
 // ---------------------------------------------------------------- entry
 
+/// A front end's explicit input region applies per destination style, including mixed Text and
+/// numeric cells in Ctrl+Enter. Invariant command, import and formula paths keep `input_to_cell`.
+pub(crate) fn input_to_cell_in(
+    input: &str,
+    sheet: usize,
+    at: CellRef,
+    wb: &mut gridcraft_model::Workbook,
+    locale: Option<&gridcraft_numfmt::Locale>,
+) -> Result<Option<Cell>> {
+    let canonical = locale.map(|loc| crate::entry::canonical_input(wb, sheet, at, input, loc));
+    input_to_cell(canonical.as_deref().unwrap_or(input), sheet, at, wb)
+}
+
 /// Typing `=PY(` doesn't make a Python cell; this says what does.
 pub(crate) const PY_FORMULA: &str = "Python cells are made with the python.set command (the code as `code`), not by typing =PY(…).";
 
@@ -184,6 +197,7 @@ pub(crate) fn check_arg_counts(expr: &gridcraft_formula::Expr) -> Result<()> {
 }
 
 pub(super) fn cell_set(s: &mut Session, p: &Json) -> Result<Json> {
+    let locale = crate::entry::locale_from_params(p)?;
     let sheet = target_sheet(s, p)?;
     let at = match cell_param_on(s, p, "cell", sheet)? {
         Some(c) => c,
@@ -207,7 +221,7 @@ pub(super) fn cell_set(s: &mut Session, p: &Json) -> Result<Json> {
             // the cell; a cell elsewhere (or on another sheet) gets a one-cell array.
             let selected = cx.sel.current();
             let range = if sheet == active_sheet && selected.contains(at) { selected } else { RangeRef::cell(at) };
-            let mut cell = input_to_cell(&input, sheet, range.start, &mut cx.wb)?.unwrap_or_default();
+            let mut cell = input_to_cell_in(&input, sheet, range.start, &mut cx.wb, locale.as_ref())?.unwrap_or_default();
             // Excel forms no array from a constant: every cell of the selection takes the value.
             if cell.formula.is_none() && !range.is_single() {
                 if range.count() > crate::fill::MAX_FILL_CELLS {
@@ -219,7 +233,7 @@ pub(super) fn cell_set(s: &mut Session, p: &Json) -> Result<Json> {
                     let filled = match by_style.get(&style) {
                         Some(filled) => filled.clone(),
                         None => {
-                            let filled = input_to_cell(&input, sheet, c, &mut cx.wb)?;
+                            let filled = input_to_cell_in(&input, sheet, c, &mut cx.wb, locale.as_ref())?;
                             by_style.insert(style, filled.clone());
                             filled
                         }
@@ -269,7 +283,7 @@ pub(super) fn cell_set(s: &mut Session, p: &Json) -> Result<Json> {
             }
             return Ok(Json::Null);
         }
-        let cell = input_to_cell(&input, sheet, at, &mut cx.wb)?;
+        let cell = input_to_cell_in(&input, sheet, at, &mut cx.wb, locale.as_ref())?;
         let sh = cx.sheet_mut(sheet)?;
         match cell {
             Some(c) => sh.set_cell(at, c),
@@ -422,6 +436,7 @@ pub(super) fn range_set_values(s: &mut Session, p: &Json) -> Result<Json> {
 
 /// Fill a range with adjusted formulas while retaining imported call namespaces.
 pub(super) fn range_fill(s: &mut Session, p: &Json) -> Result<Json> {
+    let locale = crate::entry::locale_from_params(p)?;
     let sheet = target_sheet(s, p)?;
     let ranges = target_ranges(s, p)?;
     let input = str_param(p, "input").unwrap_or("").to_string();
@@ -444,12 +459,12 @@ pub(super) fn range_fill(s: &mut Session, p: &Json) -> Result<Json> {
                 let has_imported_namespaces =
                     cx.wb.sheet(sheet).and_then(|sh| sh.cell(at)).and_then(|c| c.formula.as_ref()).is_some_and(|f| !f.file_functions.is_empty());
                 let base = if has_imported_namespaces {
-                    input_to_cell(&input, sheet, at, &mut cx.wb)?
+                    input_to_cell_in(&input, sheet, at, &mut cx.wb, locale.as_ref())?
                 } else {
                     match by_style.get(&style) {
                         Some(c) => c.clone(),
                         None => {
-                            let c = input_to_cell(&input, sheet, at, &mut cx.wb)?;
+                            let c = input_to_cell_in(&input, sheet, at, &mut cx.wb, locale.as_ref())?;
                             by_style.insert(style, c.clone());
                             c
                         }
