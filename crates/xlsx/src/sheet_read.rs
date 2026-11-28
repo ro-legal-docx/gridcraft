@@ -13,7 +13,7 @@ use gridcraft_model::{
 };
 
 use crate::IoError;
-use crate::fmla::unwrap_google_sheets;
+use crate::fmla::{from_file, unwrap_google_sheets};
 use crate::package::Rel;
 use crate::read::Ctx;
 use crate::styles::read_color;
@@ -630,9 +630,9 @@ fn read_cell(cx: &mut Ctx<'_>, sheet: &mut Sheet, st: &mut RowState, c: &El, pos
     // Retain only bounded, accepted array ranges anchored at this cell. A single-cell array
     // needs metadata too, but adds no follower-membership scans.
     if formula.is_some()
-        && let Some(f) = c.formula.as_ref().filter(|f| f.kind == CraftFormulaKind::Array)
+        && let Some(f) = c.child("f").filter(|f| f.attr("t") == Some("array"))
     {
-        let range = f.range.map(to_range_ref).unwrap_or(RangeRef::cell(pos));
+        let range = f.attr("ref").and_then(RangeRef::parse).unwrap_or(RangeRef::cell(pos));
         if range.start == pos
             && ((range.is_single() && sheet.spill_ranges.len() < MAX_DYNAMIC_RANGES) || (!range.is_single() && st.dynamic.last() == Some(&range)))
         {

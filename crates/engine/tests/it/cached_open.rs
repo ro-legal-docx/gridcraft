@@ -36,7 +36,7 @@ fn full_calc_on_load(bytes: Vec<u8>, enabled: bool) -> Vec<u8> {
         let mut part = source.by_index(index).unwrap();
         let mut data = Vec::new();
         part.read_to_end(&mut data).unwrap();
-        let name = part.name().unwrap();
+        let name = part.name();
         if name == "xl/workbook.xml" {
             let xml = String::from_utf8(data).unwrap().replace(" fullCalcOnLoad=\"1\"", "");
             data = if enabled { xml.replace("<calcPr ", "<calcPr fullCalcOnLoad=\"1\" ") } else { xml }.into_bytes();
@@ -189,7 +189,7 @@ fn cached_open_keeps_its_notice_out_of_the_import_warning_box() {
         let mut part = source.by_index(index).unwrap();
         let mut data = Vec::new();
         part.read_to_end(&mut data).unwrap();
-        let name = part.name().unwrap();
+        let name = part.name();
         if name == "xl/worksheets/sheet1.xml" {
             let xml = String::from_utf8(data).unwrap();
             let rules = (0..6)
@@ -354,7 +354,7 @@ fn legacy_array_clear_fixture(cached: bool, filtered: bool) -> Json {
         }
         sh.autofilter = Some(gridcraft_model::AutoFilter {
             range: gridcraft_core::RangeRef::parse("C1:C3").unwrap(),
-            criteria: vec![(0, gridcraft_model::FilterCriterion::Values { values: vec!["keep".into()], blanks: false, identities: vec![] })],
+            criteria: vec![(0, gridcraft_model::FilterCriterion::Values { values: vec!["keep".into()], blanks: false })],
         });
         sh.rows.entry(2).or_default().hidden = true;
     }

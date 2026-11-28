@@ -907,7 +907,7 @@ fn spill_is_blocked(
         || range.iter().any(|cell| cell != anchor.1 && (sheet.cells.has(cell) || (sheet.spill.contains_key(&cell) && !outranked(cell))))
         || declared_owner_blocks(sheet, (anchor, now), range, standing, owners)
         || sheet.merges.iter().any(|merge| merge.intersects(&range))
-        || sheet.tables.iter().any(|table| table.range.contains(anchor))
+        || (array_len > 1 && sheet.tables.iter().any(|table| table.range.contains(anchor.1)))
 }
 
 /// Sparse declarations own their missing followers too. Existing per-cell ownership is

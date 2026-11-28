@@ -655,6 +655,7 @@ fn intern<T: Clone + Eq + std::hash::Hash>(list: &mut Vec<T>, map: &mut HashMap<
 }
 
 /// Number format ids assigned while writing.
+#[derive(Default)]
 struct NumFmts {
     custom: Vec<(u32, String)>,
     map: HashMap<String, u32>,
