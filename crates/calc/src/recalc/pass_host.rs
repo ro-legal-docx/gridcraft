@@ -26,12 +26,13 @@ pub(super) struct PassHost<'a> {
     /// New spills found during the pass: anchor → array.
     pub(super) spills: HashMap<Key, std::sync::Arc<Array>>,
     /// Where the areas in `spills` are, so a read finds the ones it meets without scanning them all.
-    pub(super) standing: Option<&'a super::Standing>,
     spill_index: SpillIndex,
     /// Used range per sheet: the workbook doesn't change during a pass, and working it out walks
     /// every row, so once per sheet rather than once per range read.
     used: HashMap<usize, Option<RangeRef>>,
     rng: &'a mut u64,
+    /// Who held a spill before the calculation; unset: every formula did (reading order decides).
+    pub(super) standing: Option<&'a super::Standing>,
     now: f64,
     cycle: bool,
     pub(super) cycles: Vec<Key>,
@@ -101,10 +102,10 @@ impl<'a> PassHost<'a> {
             pending: exprs.keys().copied().collect(),
             in_progress: HashSet::default(),
             spills: HashMap::default(),
-            standing: None,
             spill_index: SpillIndex::default(),
             used: HashMap::default(),
             rng,
+            standing: None,
             now,
             cycle: false,
             cycles: vec![],
@@ -167,9 +168,11 @@ fn spill_hits_overlap(index: &SpillIndex, sheet: usize, hits: &[CellRef], range:
     })
 }
 
-/// Whether an array result at `k` can't spill: it is in a table, or its area runs off the sheet,
-/// overlaps merged cells, holds other cells, or another formula's spill (unless that formula is
-/// recalculated in this pass, and so may spill elsewhere now).
+/// Whether an array result at `k` can't spill: it is in a table (a one-value result is shown
+/// there, as in Excel), or its area runs off the sheet,
+/// overlaps merged cells, holds other cells, or the spill of another formula that outranks it on
+/// a cell they share (see `Standing`; unless that formula is recalculated in this pass, and so
+/// may spill elsewhere now). A spill it outranks gives way to it when written back.
 fn spill_blocked(host: &PassHost<'_>, (sheet, anchor): Key, a: &Array) -> bool {
     let Some(sh) = host.wb.sheet(sheet) else { return false };
     let end =
