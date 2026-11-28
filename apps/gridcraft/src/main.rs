@@ -532,7 +532,7 @@ fn main() -> eframe::Result<()> {
     let window_app_id =
         std::env::var("FLATPAK_ID").ok().filter(|id| !id.is_empty()).unwrap_or_else(|| gridcraft_ui_egui::channel::app_id().to_string());
     let mut viewport = egui::ViewportBuilder::default()
-        .with_title(gridcraft_ui_egui::channel::default_title())
+        .with_title(gridcraft_ui_egui::build_config::display_name())
         .with_inner_size([1440.0, 900.0])
         .with_min_inner_size([640.0, 420.0])
         .with_app_id(window_app_id)
@@ -574,7 +574,7 @@ fn main() -> eframe::Result<()> {
     let pending = std::cell::Cell::new(Some(app));
     let run = |options: eframe::NativeOptions| {
         eframe::run_native(
-            gridcraft_ui_egui::channel::name(),
+            gridcraft_ui_egui::build_config::display_name(),
             options,
             Box::new(|cc| {
                 let Some(mut app) = pending.take() else {
