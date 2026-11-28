@@ -965,7 +965,6 @@ fn cached_spill_replacement_is_blocked(
         || owners
             .iter()
             .any(|owner| *owner != anchor && sheet.spill_ranges.get(owner).is_some_and(|area| spill_area_intersects(*area, range, anchor)))
-        || sheet.tables.iter().any(|table| table.range.contains(anchor))
 }
 
 fn fill_spill(sheet: &mut gridcraft_model::Sheet, anchor: CellRef, range: RangeRef, array: &Array) {
