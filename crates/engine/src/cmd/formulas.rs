@@ -404,7 +404,7 @@ fn define_name(s: &mut Session, p: &Json) -> Result<Json> {
         if let Some((old_name, old_scope)) = &old {
             cx.wb.names.retain(|n| !(n.name.eq_ignore_ascii_case(old_name) && n.scope == *old_scope));
             if !old_name.eq_ignore_ascii_case(&name) {
-                rename_name_in_formulas(&mut cx.wb, old_name, *old_scope, &name);
+                rename_name_in_formulas(&mut cx.wb, old_name, *old_scope, &name)?;
             }
         }
         cx.wb.names.retain(|n| !(n.name.eq_ignore_ascii_case(&name) && n.scope == scope));
@@ -417,23 +417,17 @@ fn define_name(s: &mut Session, p: &Json) -> Result<Json> {
 /// Formulas that use a renamed name follow it: cell formulas and other names' definitions, on
 /// the sheets where `old` resolves to the renamed name (its own sheet for a sheet-scoped name;
 /// every sheet without a same-named sheet-level name for a workbook-level one).
-fn rename_name_in_formulas(wb: &mut gridcraft_model::Workbook, old: &str, old_scope: Option<usize>, new: &str) {
+fn rename_name_in_formulas(wb: &mut gridcraft_model::Workbook, old: &str, old_scope: Option<usize>, new: &str) -> Result<()> {
     let shadowed: Vec<usize> = wb.names.iter().filter(|n| n.name.eq_ignore_ascii_case(old)).filter_map(|n| n.scope).collect();
     let applies = |sheet: usize| match old_scope {
         Some(s) => s == sheet,
         None => !shadowed.contains(&sheet),
     };
-    // The renamed expression, or `None` when the name doesn't occur in it.
+    // Set when an occurrence would be captured by a LET or LAMBDA local of the new name.
+    let captured = std::cell::Cell::new(false);
     let rename = |e: gridcraft_formula::Expr| {
-        let mut hit = false;
-        let out = e.map(&mut |x| match x {
-            gridcraft_formula::Expr::Name(n) if n.eq_ignore_ascii_case(old) => {
-                hit = true;
-                gridcraft_formula::Expr::Name(new.to_string())
-            }
-            o => o,
-        });
-        hit.then_some(out)
+        let mut bound = Vec::new();
+        rename_free_name(e, old, new, &mut bound, &captured, 0)
     };
     for i in 0..wb.sheets.len() {
         if !applies(i) {
@@ -442,8 +436,8 @@ fn rename_name_in_formulas(wb: &mut gridcraft_model::Workbook, old: &str, old_sc
         let Some(sh) = wb.sheet_mut(i) else { continue };
         let formulas: Vec<(CellRef, std::sync::Arc<Formula>)> = sh.cells.iter().filter_map(|(c, x)| x.formula.clone().map(|f| (c, f))).collect();
         for (c, f) in formulas {
-            let Some(e) = f.expr().and_then(rename) else { continue };
-            let mut nf = Formula::from_expr(e);
+            let Some(e) = f.with_expr(|e| Some(rename(e.clone())).filter(|n| n != e)).flatten() else { continue };
+            let mut nf = f.rewrite_expr(e);
             nf.array = f.array;
             nf.dynamic = f.dynamic;
             if let Some(cell) = sh.cells.get_mut(c) {
@@ -453,10 +447,113 @@ fn rename_name_in_formulas(wb: &mut gridcraft_model::Workbook, old: &str, old_sc
     }
     for n in wb.names.iter_mut() {
         if n.scope.is_none_or(applies)
-            && let Some(e) = gridcraft_formula::parse_name(&n.formula).ok().and_then(rename)
+            && let Ok(e) = gridcraft_formula::parse_name(&n.formula)
         {
-            n.formula = gridcraft_formula::print(&e);
+            let new_expr = rename(e.clone());
+            if new_expr != e {
+                n.formula = gridcraft_formula::print(&new_expr);
+            }
         }
+    }
+    // Python cells' `xl("…")` references too.
+    let sheet_of: std::collections::HashMap<String, usize> = wb.sheets.iter().enumerate().map(|(i, s)| (s.name.to_ascii_lowercase(), i)).collect();
+    crate::cmd::edit::rewrite_python_refs(wb, &|host, e| {
+        if sheet_of.get(&host.to_ascii_lowercase()).copied().is_none_or(applies) { rename(e) } else { e }
+    })?;
+    if captured.get() {
+        return Err(EngineError::Other(format!(
+            "The name can't be changed to {new}: a LET or LAMBDA in a formula that uses it already has a local name {new}."
+        )));
+    }
+    Ok(())
+}
+
+/// `e` with every free occurrence of the name `old` renamed to `new`. A LET or LAMBDA local is not
+/// the defined name, so its own occurrences (of `old`) are left alone, and a free occurrence
+/// inside the scope of a local named `new` would be captured by it: that sets `captured`. `bound`
+/// holds the locals in scope. Nesting deeper than any formula the parser accepts is left as it is.
+fn rename_free_name(
+    e: gridcraft_formula::Expr,
+    old: &str,
+    new: &str,
+    bound: &mut Vec<String>,
+    captured: &std::cell::Cell<bool>,
+    depth: usize,
+) -> gridcraft_formula::Expr {
+    use gridcraft_formula::Expr;
+    const MAX_DEPTH: usize = 512;
+    if depth > MAX_DEPTH {
+        return e;
+    }
+    let is_bound = |bound: &[String], n: &str| bound.iter().any(|b| b.eq_ignore_ascii_case(n));
+    let walk = |e: Expr, bound: &mut Vec<String>| rename_free_name(e, old, new, bound, captured, depth + 1);
+    match e {
+        Expr::Name(n) if n.eq_ignore_ascii_case(old) && !is_bound(bound, &n) => {
+            if is_bound(bound, new) {
+                captured.set(true);
+            }
+            Expr::Name(new.to_string())
+        }
+        Expr::Call(name, args) if name == "LET" && args.len() >= 3 && !args.len().is_multiple_of(2) => {
+            let saved = bound.len();
+            let mut args = args;
+            // The arguments are odd in number: pairs of a declaration and its value, then the body.
+            let body = args.pop();
+            let mut out = Vec::with_capacity(args.len() + 1);
+            let mut pairs = args.into_iter();
+            while let (Some(declaration), Some(value)) = (pairs.next(), pairs.next()) {
+                // A value comes before its own local is in scope; the declaration is the local's
+                // own name, never the defined name.
+                let value = walk(value, bound);
+                if let Expr::Name(n) = &declaration {
+                    bound.push(n.clone());
+                }
+                out.push(declaration);
+                out.push(value);
+            }
+            out.extend(body.map(|b| walk(b, bound)));
+            bound.truncate(saved);
+            Expr::Call(name, out)
+        }
+        Expr::Call(name, args) if name == "LAMBDA" => {
+            let saved = bound.len();
+            let last = args.len().saturating_sub(1);
+            let mut out = Vec::with_capacity(args.len());
+            for (i, arg) in args.into_iter().enumerate() {
+                if i == last {
+                    out.push(walk(arg, bound));
+                } else {
+                    if let Expr::Name(n) = &arg {
+                        bound.push(n.clone());
+                    }
+                    out.push(arg);
+                }
+            }
+            bound.truncate(saved);
+            Expr::Call(name, out)
+        }
+        Expr::Call(name, args) => Expr::Call(name, args.into_iter().map(|a| walk(a, bound)).collect()),
+        Expr::Invoke(callee, args) => Expr::Invoke(Box::new(walk(*callee, bound)), args.into_iter().map(|a| walk(a, bound)).collect()),
+        Expr::Array(rows) => Expr::Array(rows.into_iter().map(|r| r.into_iter().map(|x| walk(x, bound)).collect()).collect()),
+        Expr::Unary(op, x) => Expr::Unary(op, Box::new(walk(*x, bound))),
+        Expr::Binary(op, a, b) => {
+            // A long operator chain is unwound, not recursed into once per operand (as
+            // `Expr::map` does), so its length doesn't count toward the nesting limit.
+            let mut spine = vec![(op, b)];
+            let mut node = *a;
+            while let Expr::Binary(op, a, b) = node {
+                spine.push((op, b));
+                node = *a;
+            }
+            let mut acc = walk(node, bound);
+            while let Some((op, b)) = spine.pop() {
+                let b = walk(*b, bound);
+                acc = Expr::Binary(op, Box::new(acc), Box::new(b));
+            }
+            acc
+        }
+        Expr::Paren(x) => Expr::Paren(Box::new(walk(*x, bound))),
+        other => other,
     }
 }
 
