@@ -521,6 +521,9 @@ impl SheetState<'_> {
                 // A one-cell Ctrl+Shift+Enter array keeps its range, as when an .xlsx is read:
                 // it evaluates as an array, not with implicit intersection.
                 f.array = array;
+                if let Some(range) = array {
+                    self.sheet.spill_ranges.insert(pos, range);
+                }
                 if let Some(cell) = self.sheet.cells.get_mut(pos) {
                     cell.formula = Some(Arc::new(f));
                 } else {
@@ -599,6 +602,10 @@ fn blank_array_followers(st: &mut SheetState<'_>, pending: &[Pending]) {
     for p in pending {
         let filled = st.sheet.cell(p.anchor).and_then(|c| c.formula.as_ref()).and_then(|f| f.array).is_some_and(|r| r.contains(p.pos));
         if p.pos != p.anchor && filled {
+            let saved = st.sheet.value(p.pos);
+            if !saved.is_empty() {
+                st.sheet.spill.insert(p.pos, saved);
+            }
             let style = st.sheet.style_id(p.pos);
             st.sheet.cells.set(p.pos, Cell { value: Value::Empty, formula: None, style, py: None });
         }
@@ -771,6 +778,9 @@ fn sheet_record(rec: &Record<'_>, st: &mut SheetState<'_>, budget: &mut Budget, 
             let f = parsed(&mut c)?;
             let range = RangeRef::new(CellRef::new(u32::from(r0), u32::from(c0)), CellRef::new(u32::from(r1.max(r0)), u32::from(c1.max(c0))));
             if let Some(at) = st.last_formula {
+                if range.start != at {
+                    return Err(invalid("an array formula's range does not start at its anchor cell"));
+                }
                 st.arrays.insert(at, (range, f));
             }
         }
