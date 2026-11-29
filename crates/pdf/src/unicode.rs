@@ -15,7 +15,11 @@ const GLYPH_CACHE_LIMIT: usize = 4096;
 
 static FONTS: OnceLock<[Option<Arc<UnicodeFont>>; 4]> = OnceLock::new();
 
-pub(super) const FONT_LIMIT: usize = 36;
+/// Fallback faces plus the named faces one process can embed. The named ones are kept for the
+/// life of the process (a document's fonts refer to them by index), so the limit has to be out
+/// of reach of a long session: at 36 an app left open, or an agent's server, ran out after a
+/// few workbooks and silently set every new family in a standard face.
+pub(super) const FONT_LIMIT: usize = 132;
 type NamedFace = (String, bool, bool, Arc<UnicodeFont>);
 static NAMED: Mutex<Vec<NamedFace>> = Mutex::new(Vec::new());
 type MissingFace = (String, bool, bool);
