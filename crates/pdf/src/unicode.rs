@@ -317,8 +317,10 @@ impl UnicodeFont {
         let name = face
             .names()
             .into_iter()
-            .find(|n| n.name_id == ttf_parser::name_id::POST_SCRIPT_NAME)
-            .and_then(|n| n.to_string())
+            // The first record may be a Macintosh-platform one, which has no Unicode reading
+            // (Aptos lists it first): take the first record that does.
+            .filter(|n| n.name_id == ttf_parser::name_id::POST_SCRIPT_NAME)
+            .find_map(|n| n.to_string())
             .map(|n| n.chars().filter(char::is_ascii_alphanumeric).take(127).collect::<String>())
             .filter(|n| !n.is_empty())
             .unwrap_or_else(|| format!("GridCraftUnicode{id}"));
