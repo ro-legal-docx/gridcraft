@@ -94,8 +94,10 @@ fn load_named(_: &str, _: bool, _: bool) -> Option<UnicodeFont> {
     None
 }
 
+/// An installed face: its family names (legacy and typographic), bold, italic, path, the
+/// legacy family names alone, and its weight class.
 #[cfg(not(target_arch = "wasm32"))]
-type CatalogFace = (Vec<String>, bool, bool, std::path::PathBuf);
+type CatalogFace = (Vec<String>, bool, bool, std::path::PathBuf, Vec<String>, u16);
 
 /// Load the first eligible family/style match in directory priority order.
 #[cfg(not(target_arch = "wasm32"))]
@@ -106,15 +108,22 @@ fn load_named(name: &str, bold: bool, italic: bool) -> Option<UnicodeFont> {
 }
 
 /// A stale or unreadable catalog entry must not hide a later eligible match.
+///
+/// Among the faces of the family, the one whose own (legacy) family name is `name` comes first,
+/// then the weight nearest the regular (400) or bold (700) one: "Calibri Light" also names
+/// "Calibri" as its typographic family, and must not stand in for Calibri. Directory priority
+/// breaks the remaining ties.
 #[cfg(not(target_arch = "wasm32"))]
 fn load_catalog_match(catalog: &[CatalogFace], name: &str, bold: bool, italic: bool) -> Option<UnicodeFont> {
-    for (names, b, i, path) in catalog {
-        if *b == bold && *i == italic && names.iter().any(|n| n.eq_ignore_ascii_case(name)) {
-            let Some(bytes) = read_font(path) else { continue };
-            let Ok(face) = ttf_parser::Face::parse(&bytes, 0) else { continue };
-            if embeddable(&face) {
-                return Some(UnicodeFont::new(bytes));
-            }
+    let target: i32 = if bold { 700 } else { 400 };
+    let mut matches: Vec<&CatalogFace> =
+        catalog.iter().filter(|(names, b, i, ..)| *b == bold && *i == italic && names.iter().any(|n| n.eq_ignore_ascii_case(name))).collect();
+    matches.sort_by_key(|(_, _, _, _, legacy, weight)| (!legacy.iter().any(|n| n.eq_ignore_ascii_case(name)), (i32::from(*weight) - target).abs()));
+    for (_, _, _, path, ..) in matches {
+        let Some(bytes) = read_font(path) else { continue };
+        let Ok(face) = ttf_parser::Face::parse(&bytes, 0) else { continue };
+        if embeddable(&face) {
+            return Some(UnicodeFont::new(bytes));
         }
     }
     None
@@ -148,14 +157,11 @@ fn scan_fonts(dirs: Vec<std::path::PathBuf>) -> Vec<CatalogFace> {
             if !embeddable(&face) {
                 continue;
             }
-            let names = face
-                .names()
-                .into_iter()
-                .filter(|n| n.name_id == ttf_parser::name_id::FAMILY || n.name_id == ttf_parser::name_id::TYPOGRAPHIC_FAMILY)
-                .filter_map(|n| n.to_string())
-                .take(16)
-                .collect();
-            catalog.push((names, face.is_bold(), face.is_italic(), path));
+            let named =
+                |id: u16| -> Vec<String> { face.names().into_iter().filter(|n| n.name_id == id).filter_map(|n| n.to_string()).take(8).collect() };
+            let legacy = named(ttf_parser::name_id::FAMILY);
+            let names = legacy.iter().cloned().chain(named(ttf_parser::name_id::TYPOGRAPHIC_FAMILY)).collect();
+            catalog.push((names, face.is_bold(), face.is_italic(), path, legacy, face.weight().to_number()));
         }
     }
     catalog
@@ -472,11 +478,39 @@ mod tests {
         let valid = root.join("valid.ttf");
         std::fs::write(&invalid, b"invalid font")?;
         std::fs::write(&valid, &installed.bytes)?;
-        let catalog = [root.join("missing.ttf"), invalid.clone(), valid.clone()].map(|path| (vec!["Test Family".into()], false, false, path));
+        let catalog = [root.join("missing.ttf"), invalid.clone(), valid.clone()]
+            .map(|path| (vec!["Test Family".into()], false, false, path, vec!["Test Family".into()], 400));
         let loaded = load_catalog_match(&catalog, "Test Family", false, false).unwrap();
         assert_eq!(loaded.bytes, installed.bytes);
         std::fs::remove_file(invalid)?;
         std::fs::remove_file(valid)?;
+        std::fs::remove_dir(root)?;
+        Ok(())
+    }
+
+    /// A face that names the family only typographically (Calibri Light for "Calibri"), or a
+    /// heavier or lighter one, does not stand in for the face that bears the name itself.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn catalog_prefers_the_family_name_and_the_nearest_weight() -> std::io::Result<()> {
+        let Some(installed) = font(0) else { return Ok(()) };
+        let root = std::env::temp_dir().join(format!("gridcraft-font-weight-{}", std::process::id()));
+        std::fs::create_dir_all(&root)?;
+        let light = root.join("light.ttf");
+        let regular = root.join("regular.ttf");
+        std::fs::write(&light, b"not this one")?;
+        std::fs::write(&regular, &installed.bytes)?;
+        let face = |path: &std::path::Path, legacy: &str, weight: u16| -> CatalogFace {
+            (vec![legacy.into(), "Test Family".into()], false, false, path.to_path_buf(), vec![legacy.into()], weight)
+        };
+        // The light face comes first in directory order and also names "Test Family".
+        let catalog = [face(&light, "Test Family Light", 300), face(&regular, "Test Family", 400)];
+        assert_eq!(load_catalog_match(&catalog, "Test Family", false, false).unwrap().bytes, installed.bytes);
+        // Among faces that all bear the name, the weight nearest 400 wins.
+        let catalog = [face(&light, "Test Family", 300), face(&regular, "Test Family", 400)];
+        assert_eq!(load_catalog_match(&catalog, "Test Family", false, false).unwrap().bytes, installed.bytes);
+        std::fs::remove_file(light)?;
+        std::fs::remove_file(regular)?;
         std::fs::remove_dir(root)?;
         Ok(())
     }
