@@ -62,7 +62,7 @@ pub(crate) fn locale_snapshot(locale: &Locale) -> serde_json::Value {
 pub fn canonical_input(wb: &Workbook, sheet: usize, at: CellRef, text: &str, loc: &Locale) -> String {
     let Some(sh) = wb.sheet(sheet) else { return text.to_string() };
     let fmt = &wb.styles.get(sh.style_id(at)).num_fmt;
-    if crate::display::number_format(fmt.as_str()).is_text() || crate::cmd::edit::is_formula_input(text) {
+    if crate::display::number_format(fmt.as_str()).is_text() || text.starts_with('=') {
         return text.to_string();
     }
     let code = if !fmt.is_literal_short_date() && matches!(fmt.as_str(), "m/d/yyyy" | "m/d/yyyy h:mm") {
@@ -72,7 +72,16 @@ pub fn canonical_input(wb: &Workbook, sheet: usize, at: CellRef, text: &str, loc
     } else {
         loc.short_date.as_ref()
     };
-    loc.canonical_input(text, wb.date_system, code)
+    let canonical = loc.canonical_input(text, wb.date_system, code);
+    // A leading `+` or `-` starts a formula unless the entry is a number on its own, as in Excel
+    // (`is_formula_input`). A regional number such as `-1.234,56` is one: keep its canonical form.
+    // Any other signed entry keeps exactly what was typed, so the formula rule reads that.
+    if crate::cmd::edit::is_formula_input(text)
+        && !matches!(gridcraft_core::parse::parse_input(&canonical, wb.date_system).value, gridcraft_core::Value::Number(_))
+    {
+        return text.to_string();
+    }
+    canonical
 }
 
 /// Editable regional text with full numeric precision. Use a formatted date only when the

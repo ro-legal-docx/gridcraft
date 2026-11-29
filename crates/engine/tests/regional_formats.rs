@@ -674,3 +674,21 @@ fn regional_clipboard_compact_metadata_preserves_tiny_values() {
         }
     }
 }
+
+/// The leading-sign rule (a `+`/`-` entry is a formula unless it is a number on its own) reads a
+/// regional number as a number, and still makes formulas and text of every other signed entry.
+#[test]
+fn signed_regional_entries_keep_the_leading_sign_formula_rule() {
+    let loc = Locale::from_tag("ro-RO");
+    let mut s = Session::new();
+    s.new_workbook();
+    for (cell, input) in [("A1", "-1.234,56"), ("A2", "+5+4"), ("A3", "--"), ("A4", "+12,5%")] {
+        s.run_interactive("cell.set", json!({"cell":cell,"input":input}), &loc).unwrap();
+    }
+    let sh = s.active().unwrap().wb.sheet(0).unwrap();
+    assert_eq!(sh.value(CellRef::new(0, 0)), Value::Number(-1234.56));
+    assert!(sh.cell(CellRef::new(1, 0)).unwrap().formula.is_some(), "+5+4 is a formula");
+    assert_eq!(sh.value(CellRef::new(1, 0)), Value::Number(9.0));
+    assert_eq!(sh.value(CellRef::new(2, 0)), Value::text("--"));
+    assert_eq!(sh.value(CellRef::new(3, 0)), Value::Number(0.125));
+}
