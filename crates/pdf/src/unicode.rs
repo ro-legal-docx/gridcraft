@@ -167,7 +167,7 @@ fn scan_fonts(dirs: Vec<std::path::PathBuf>) -> Vec<CatalogFace> {
                     continue;
                 }
                 let named =
-                    |id: u16| -> Vec<String> { face.names().into_iter().filter(|n| n.name_id == id).filter_map(|n| n.to_string()).take(8).collect() };
+                    |id: u16| -> Vec<String> { face.names().into_iter().filter(|n| n.name_id == id).filter_map(|n| name_text(&n)).take(8).collect() };
                 let legacy = named(ttf_parser::name_id::FAMILY);
                 let names = legacy.iter().cloned().chain(named(ttf_parser::name_id::TYPOGRAPHIC_FAMILY)).collect();
                 catalog.push((names, face.is_bold(), face.is_italic(), path.clone(), legacy, face.weight().to_number(), index));
@@ -175,6 +175,16 @@ fn scan_fonts(dirs: Vec<std::path::PathBuf>) -> Vec<CatalogFace> {
         }
     }
     catalog
+}
+
+/// A name record's text: a Unicode record as it is, a Macintosh Roman one when it is plain
+/// ASCII. Apple's own fonts name some faces only that way (Helvetica Neue's regular face has
+/// no Unicode family name), and without them only a stray face of the family is found.
+fn name_text(n: &ttf_parser::name::Name<'_>) -> Option<String> {
+    n.to_string().or_else(|| {
+        (n.platform_id == ttf_parser::PlatformId::Macintosh && n.encoding_id == 0 && n.name.is_ascii())
+            .then(|| String::from_utf8_lossy(n.name).into_owned())
+    })
 }
 
 /// Reject oversized font files before allocating their contents.
@@ -320,7 +330,7 @@ impl UnicodeFont {
             // The first record may be a Macintosh-platform one, which has no Unicode reading
             // (Aptos lists it first): take the first record that does.
             .filter(|n| n.name_id == ttf_parser::name_id::POST_SCRIPT_NAME)
-            .find_map(|n| n.to_string())
+            .find_map(|n| name_text(&n))
             .map(|n| n.chars().filter(char::is_ascii_alphanumeric).take(127).collect::<String>())
             .filter(|n| !n.is_empty())
             .unwrap_or_else(|| format!("GridCraftUnicode{id}"));
