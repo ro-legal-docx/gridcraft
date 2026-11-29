@@ -32,7 +32,8 @@ mod text;
 use draw::{Block, PrintedBlock, draw_block, draw_block_links, draw_headings, make_block, printed_target};
 use header_footer::draw_header_footer;
 pub use header_footer::{
-    HF_FIELDS, HfContext, HfSection, codes_to_fields, expand_header_footer, fields_to_codes, hf_date_time, join_header_footer, split_header_footer,
+    HF_FIELDS, HfContext, HfSection, codes_to_fields, expand_header_footer, fields_to_codes, hf_date_time, hf_date_time_in, join_header_footer,
+    split_header_footer,
 };
 
 /// What a chart's drawing costs in the PDF: one unit per primitive plus one per path point (a
@@ -130,7 +131,7 @@ fn render_pdf_with_image_budget(wb: &Workbook, layouts: &[SheetLayout], file: &s
     doc.info.title = if wb.props.title.is_empty() { file.to_string() } else { wb.props.title.clone() };
     doc.info.author = wb.props.author.clone();
     let total: usize = layouts.iter().map(|l| l.pages.len()).sum();
-    let (date, time) = hf_date_time(wb);
+    let (date, time) = hf_date_time_in(wb, layouts.first().map_or(&gridcraft_numfmt::Locale::EN_US, |l| &l.locale));
     let mut page_no = 0usize;
     let mut pending_links = Vec::new();
     let mut printed_blocks = Vec::new();
@@ -221,8 +222,13 @@ fn render_pdf_with_image_budget(wb: &Workbook, layouts: &[SheetLayout], file: &s
 
 fn build_pdf(s: &mut Session, p: &Json, cmd: &str) -> Result<(Vec<u8>, usize)> {
     let opts = PrintOptions::from_params(p, cmd)?;
+    // Printed as the grid shows it: the session's display region (en-US unless a host set one).
+    let locale = s.display_locale.clone();
     let d = s.doc()?;
-    let lays = layouts(&d.wb, &opts);
+    let mut lays = layouts(&d.wb, &opts);
+    for lay in &mut lays {
+        lay.locale = locale.clone();
+    }
     let path = d.path.clone().unwrap_or_default();
     let pdf = render_pdf(&d.wb, &lays, &d.display_title(), &path)?;
     if pdf.missing_arabic_font {

@@ -39,6 +39,9 @@ pub struct SheetLayout {
     pub heading_h: f32,
     /// Manual page breaks apply (they don't when the sheet is fitted to pages).
     pub manual_breaks: bool,
+    /// The region whose separators and short date the printed numbers and dates use: en-US
+    /// unless the caller sets it (the desktop app prints as its grid shows).
+    pub locale: gridcraft_numfmt::Locale,
 }
 
 impl SheetLayout {
@@ -244,6 +247,7 @@ pub fn layout_sheet(wb: &Workbook, si: usize, opts: &PrintOptions, range_overrid
         heading_w,
         heading_h,
         manual_breaks: fit.is_none(),
+        locale: gridcraft_numfmt::Locale::EN_US,
     };
     let paginate = |lay: &mut SheetLayout, manual: bool| {
         lay.manual_breaks = manual;

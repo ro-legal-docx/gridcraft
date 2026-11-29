@@ -1467,6 +1467,40 @@ fn imported_xlsx_b5_envelope_uses_iso_b5_print_dimensions() {
     assert!(contains(&pdf, "/MediaBox [0 0 498.9 708.66]"));
 }
 
+/// The PDF shows numbers and dates as the session's display region does (the desktop app's
+/// grid), and stays en-US for a session that has none (agents, files, the CLI).
+#[test]
+fn pdf_export_writes_numbers_and_dates_in_the_display_region() {
+    let build = |s: &mut Session| {
+        s.new_workbook();
+        s.execute("cell.set", json!({"cell": "A1", "input": "1234.56"})).unwrap();
+        s.execute("cell.set", json!({"cell": "A2", "input": "-9876543.21"})).unwrap();
+        s.execute("cell.set", json!({"cell": "A3", "input": "0.125"})).unwrap();
+        // 29 November 2026, shown in the system short date.
+        s.execute("cell.set", json!({"cell": "A4", "input": "46355"})).unwrap();
+        s.execute("home.numberFormat", json!({"range": "A4", "format": "m/d/yyyy"})).unwrap();
+        s.execute("home.numberFormat", json!({"range": "A2", "format": "#,##0.00"})).unwrap();
+        s.execute("home.numberFormat", json!({"range": "A3", "format": "0.0%"})).unwrap();
+        // A family no machine has, so the text is written as literal strings.
+        s.execute("home.fontName", json!({"range": "A1:A4", "name": "GridCraft Test Absent Family"})).unwrap();
+        s.execute("home.columnWidth", json!({"range": "A1", "width": 200})).unwrap();
+    };
+    let mut s = Session::new();
+    build(&mut s);
+    let (pdf, _) = pdf_of(&mut s, json!({}));
+    for shown in ["(1234.56) Tj", "(-9,876,543.21) Tj", "(12.5%) Tj", "(11/29/2026) Tj"] {
+        assert!(contains(&pdf, shown), "en-US: {shown}");
+    }
+    let mut s = Session::new();
+    s.display_locale = gridcraft_numfmt::Locale::from_tag("ro-RO");
+    build(&mut s);
+    let (pdf, _) = pdf_of(&mut s, json!({}));
+    for shown in ["(1234,56) Tj", "(-9.876.543,21) Tj", "(12,5%) Tj", "(29.11.2026) Tj"] {
+        assert!(contains(&pdf, shown), "ro-RO: {shown}");
+    }
+    assert!(!contains(&pdf, "(-9,876,543.21) Tj"));
+}
+
 /// Verify the exporter retains an installed workbook family and Unicode glyphs.
 #[test]
 fn pdf_export_embeds_the_installed_workbook_family() {

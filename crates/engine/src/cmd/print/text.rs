@@ -257,7 +257,7 @@ pub(super) fn draw_text(pg: &mut Page, b: &Block, placement: TextPlacement<'_>) 
     let indent = st.align.indent as f32 * 9.0 * b.k;
     let avail = (w - 2.0 * pad - indent).max(0.0);
     let code = st.num_fmt.as_str();
-    let formatted = crate::display::format(&v, code, wb);
+    let formatted = crate::display::format_in(&v, code, wb, &b.loc);
     let mut color = formatted.color.and_then(gridcraft_numfmt::FormatColor::rgb).or_else(|| rgb_of(st.font.color, wb)).unwrap_or([0, 0, 0]);
     if l.cf.as_ref().and_then(|x| x.style.as_ref()).is_some_and(|s| s.font.color != Color::Auto) {
         color = rgb_of(st.font.color, wb).unwrap_or(color);
@@ -265,16 +265,18 @@ pub(super) fn draw_text(pg: &mut Page, b: &Block, placement: TextPlacement<'_>) 
     let is_num = matches!(v, Value::Number(_));
     let wrap = st.align.wrap;
     let mut text = if sh.show_formulas {
-        crate::display::cell_text(wb, sh, c)
+        crate::display::cell_text_in(wb, sh, c, &b.loc)
     } else if code == "General"
         && let Value::Number(n) = v
     {
         let digit = gridcraft_pdf::text_width(font, size, "0").max(0.1);
         let max_chars = (avail / digit).floor().max(1.0) as usize;
-        gridcraft_numfmt::format_general_fit(n, max_chars.min(11)).unwrap_or_else(|| "#".repeat(max_chars.min(255)))
+        gridcraft_numfmt::format_general_fit(n, max_chars.min(11))
+            .map(|text| gridcraft_numfmt::localize_general(text, &b.loc))
+            .unwrap_or_else(|| "#".repeat(max_chars.min(255)))
     } else {
         // The look's code, which a conditional format can override (#1163).
-        crate::display::value_text_as(wb, &v, code)
+        crate::display::value_text_in(wb, &v, code, &b.loc)
     };
     if !wrap {
         text = text.replace(['\n', '\r'], " ");

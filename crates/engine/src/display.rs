@@ -181,7 +181,7 @@ pub fn value_text_as(wb: &Workbook, v: &Value, code: &str) -> String {
 }
 
 /// Render a value and format code in the requested display locale without column clipping.
-fn value_text_in(wb: &Workbook, v: &Value, code: &str, loc: &Locale) -> String {
+pub fn value_text_in(wb: &Workbook, v: &Value, code: &str, loc: &Locale) -> String {
     formatted_text(format_in(v, code, wb, loc))
 }
 
