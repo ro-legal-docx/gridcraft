@@ -20,6 +20,9 @@ fn harness(jobs: Rc<RefCell<Vec<Vec<u8>>>>) -> egui_kittest::Harness<'static, Sh
     app.run("cell.set", json!({"cell": "D4", "input": "Second area"})).unwrap();
     app.run("cell.set", json!({"cell": "H20", "input": "Outside"})).unwrap();
     app.run("pageLayout.pageSetup", json!({"printArea": "F10:H20"})).unwrap();
+    // A family no machine has: the text stays in a standard face, written as literal strings,
+    // whatever fonts are installed (an installed one is embedded and written as glyph codes).
+    app.run("home.fontName", json!({"range": "A1:H20", "name": "GridCraft Test Absent Family"})).unwrap();
     app.run("selection.set", json!({"range": "A1:B2"})).unwrap();
     app.services.print = Some(Box::new(move |bytes| jobs.borrow_mut().push(bytes.to_vec())));
     app.run("ui.backstage", json!({"page": "print"})).unwrap();
