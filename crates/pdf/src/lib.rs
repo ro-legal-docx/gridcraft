@@ -22,6 +22,7 @@
 
 mod arabic;
 mod metrics;
+mod sfnt;
 mod symbol;
 mod unicode;
 

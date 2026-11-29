@@ -95,9 +95,9 @@ fn load_named(_: &str, _: bool, _: bool) -> Option<UnicodeFont> {
 }
 
 /// An installed face: its family names (legacy and typographic), bold, italic, path, the
-/// legacy family names alone, and its weight class.
+/// legacy family names alone, its weight class, and its index in a collection (0 otherwise).
 #[cfg(not(target_arch = "wasm32"))]
-type CatalogFace = (Vec<String>, bool, bool, std::path::PathBuf, Vec<String>, u16);
+type CatalogFace = (Vec<String>, bool, bool, std::path::PathBuf, Vec<String>, u16, u32);
 
 /// Load the first eligible family/style match in directory priority order.
 #[cfg(not(target_arch = "wasm32"))]
@@ -118,13 +118,20 @@ fn load_catalog_match(catalog: &[CatalogFace], name: &str, bold: bool, italic: b
     let target: i32 = if bold { 700 } else { 400 };
     let mut matches: Vec<&CatalogFace> =
         catalog.iter().filter(|(names, b, i, ..)| *b == bold && *i == italic && names.iter().any(|n| n.eq_ignore_ascii_case(name))).collect();
-    matches.sort_by_key(|(_, _, _, _, legacy, weight)| (!legacy.iter().any(|n| n.eq_ignore_ascii_case(name)), (i32::from(*weight) - target).abs()));
-    for (_, _, _, path, ..) in matches {
+    matches
+        .sort_by_key(|(_, _, _, _, legacy, weight, _)| (!legacy.iter().any(|n| n.eq_ignore_ascii_case(name)), (i32::from(*weight) - target).abs()));
+    for (_, _, _, path, _, _, index) in matches {
         let Some(bytes) = read_font(path) else { continue };
-        let Ok(face) = ttf_parser::Face::parse(&bytes, 0) else { continue };
-        if embeddable(&face) {
-            return Some(UnicodeFont::new(bytes));
+        let Ok(face) = ttf_parser::Face::parse(&bytes, *index) else { continue };
+        if !embeddable(&face) {
+            continue;
         }
+        // A face of a collection is embedded as a font of its own.
+        if bytes.starts_with(b"ttcf") {
+            let Some(single) = crate::sfnt::standalone(&bytes, *index, None) else { continue };
+            return Some(UnicodeFont::new(single));
+        }
+        return Some(UnicodeFont::new(bytes));
     }
     None
 }
@@ -149,19 +156,22 @@ fn scan_fonts(dirs: Vec<std::path::PathBuf>) -> Vec<CatalogFace> {
                 pending.push((path, depth + 1));
                 continue;
             }
-            if !kind.is_file() || !path.extension().is_some_and(|x| x.eq_ignore_ascii_case("ttf")) {
+            // TrueType fonts and collections (on macOS Cambria, Helvetica and others are `.ttc`).
+            if !kind.is_file() || !path.extension().is_some_and(|x| x.eq_ignore_ascii_case("ttf") || x.eq_ignore_ascii_case("ttc")) {
                 continue;
             }
             let Some(bytes) = read_font(&path) else { continue };
-            let Ok(face) = ttf_parser::Face::parse(&bytes, 0) else { continue };
-            if !embeddable(&face) {
-                continue;
+            for index in 0..ttf_parser::fonts_in_collection(&bytes).unwrap_or(1).min(64) {
+                let Ok(face) = ttf_parser::Face::parse(&bytes, index) else { continue };
+                if !embeddable(&face) {
+                    continue;
+                }
+                let named =
+                    |id: u16| -> Vec<String> { face.names().into_iter().filter(|n| n.name_id == id).filter_map(|n| n.to_string()).take(8).collect() };
+                let legacy = named(ttf_parser::name_id::FAMILY);
+                let names = legacy.iter().cloned().chain(named(ttf_parser::name_id::TYPOGRAPHIC_FAMILY)).collect();
+                catalog.push((names, face.is_bold(), face.is_italic(), path.clone(), legacy, face.weight().to_number(), index));
             }
-            let named =
-                |id: u16| -> Vec<String> { face.names().into_iter().filter(|n| n.name_id == id).filter_map(|n| n.to_string()).take(8).collect() };
-            let legacy = named(ttf_parser::name_id::FAMILY);
-            let names = legacy.iter().cloned().chain(named(ttf_parser::name_id::TYPOGRAPHIC_FAMILY)).collect();
-            catalog.push((names, face.is_bold(), face.is_italic(), path, legacy, face.weight().to_number()));
         }
     }
     catalog
@@ -316,6 +326,10 @@ impl UnicodeFont {
         let bbox = face.global_bounding_box();
         let metric = |v: i16| (f32::from(v) * scale).round() as i32;
         let (cid, desc, file, widths, unicode) = (id + 1, id + 2, id + 3, id + 4, id + 5);
+        // Only the glyphs the document draws keep their outlines (ids unchanged, so the
+        // CID-to-glyph map below stays right); the whole face if subsetting fails.
+        let used: std::collections::BTreeSet<u16> = glyphs.values().filter_map(|c| self.glyph(*c).map(|(gid, _)| gid)).collect();
+        let program = crate::sfnt::standalone(&self.bytes, 0, Some(&used)).unwrap_or_else(|| self.bytes.clone());
         let gid_map = id + 6;
         let mut w = String::from("[");
         let mut gids = vec![0u8; (usize::from(glyphs.keys().next_back().copied().unwrap_or(0)) + 1) * 2];
@@ -369,7 +383,7 @@ impl UnicodeFont {
                     metric(face.capital_height().unwrap_or(face.ascender()))
                 )),
             ),
-            (file, Part::Stream(format!("/Length1 {}", self.bytes.len()), self.bytes.clone())),
+            (file, Part::Stream(format!("/Length1 {}", program.len()), program)),
             (widths, Part::Dict(w)),
             (unicode, Part::Stream(String::new(), cmap.into_bytes())),
             (gid_map, Part::Stream(String::new(), gids)),
@@ -479,7 +493,7 @@ mod tests {
         std::fs::write(&invalid, b"invalid font")?;
         std::fs::write(&valid, &installed.bytes)?;
         let catalog = [root.join("missing.ttf"), invalid.clone(), valid.clone()]
-            .map(|path| (vec!["Test Family".into()], false, false, path, vec!["Test Family".into()], 400));
+            .map(|path| (vec!["Test Family".into()], false, false, path, vec!["Test Family".into()], 400, 0));
         let loaded = load_catalog_match(&catalog, "Test Family", false, false).unwrap();
         assert_eq!(loaded.bytes, installed.bytes);
         std::fs::remove_file(invalid)?;
@@ -501,7 +515,7 @@ mod tests {
         std::fs::write(&light, b"not this one")?;
         std::fs::write(&regular, &installed.bytes)?;
         let face = |path: &std::path::Path, legacy: &str, weight: u16| -> CatalogFace {
-            (vec![legacy.into(), "Test Family".into()], false, false, path.to_path_buf(), vec![legacy.into()], weight)
+            (vec![legacy.into(), "Test Family".into()], false, false, path.to_path_buf(), vec![legacy.into()], weight, 0)
         };
         // The light face comes first in directory order and also names "Test Family".
         let catalog = [face(&light, "Test Family Light", 300), face(&regular, "Test Family", 400)];
